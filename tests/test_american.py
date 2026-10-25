@@ -1,11 +1,11 @@
 import math
 
 import pytest
+from helpers import AS_OF
 
 from arbsentinel.american import Bound, find_vertical_violations
 from arbsentinel.filters import CostModel, LegFilter
 from arbsentinel.models import Quote, Right
-from helpers import AS_OF
 
 
 def legs_from(calls=None, puts=None):
@@ -64,7 +64,7 @@ def test_spread_inside_the_width_is_not_discounted_for_american_options():
     # 5*e^-0.05 = 4.756 and would (wrongly, for American) flag this. We must not.
     legs = legs_from(calls={100.0: (14.95, 14.95), 105.0: (9.9, 10.0)})
     european_discounted = 5 * math.exp(-0.05)
-    assert 14.95 - 10.0 > european_discounted
+    assert european_discounted < 14.95 - 10.0
     found, _ = find_vertical_violations(legs)
     assert found == []
 

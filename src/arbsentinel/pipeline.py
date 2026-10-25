@@ -12,10 +12,33 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import date
 
+from arbsentinel.american import find_vertical_violations
 from arbsentinel.expiry import expiry_datetime
 from arbsentinel.filters import CostModel, LegFilter
 from arbsentinel.models import ChainSnapshot, Quote, Right
 from arbsentinel.parity import ParityViolation, ScanResult, scan_expiry
+
+# Parity is only trustworthy while a 3-month Treasury rate is a fair stand-in for the rate the
+# options market is discounting at. On the 2026-10-23 snapshot the rate that made the implied
+# forwards consistent was 4.38% at 98 days (18 bp above the 3-month figure, inside the cost
+# floor's 25 bp allowance) but 4.60% at 159 days, 4.73% at 250 and 4.85% at 342 (40 to 65 bp
+# above), and the 250 and 342 day expiries produced hundreds of "violations" that were rate error.
+# 120 days sits between the two cases. It comes from ONE snapshot, so it is a guard rail, not a
+# measured constant; scanning further out needs allow_long_dated and a better rate than DGS3MO.
+MAX_PARITY_DAYS = 120.0
+
+
+class LongDatedError(ValueError):
+    """A parity scan was asked to look past the range where the rate proxy is trusted."""
+
+
+def _check_tenor(days: float, allow: bool) -> None:
+    if days > MAX_PARITY_DAYS and not allow:
+        raise LongDatedError(
+            f"{days:.0f} days out is past the {MAX_PARITY_DAYS:.0f}-day limit: the 3-month rate is a poor "
+            "stand-in at that tenor, so flags there are mostly rate error. "
+            "Pass --allow-long-dated to scan anyway."
+        )
 
 
 @dataclass(frozen=True)
@@ -26,6 +49,12 @@ class ScanConfig:
     min_edge: float = 0.0
     leg_filter: LegFilter | None = field(default_factory=LegFilter)
     costs: CostModel | None = field(default_factory=CostModel)
+    allow_long_dated: bool = False
+
+    def __post_init__(self) -> None:
+        if self.min_days > self.max_days:
+            raise ValueError(f"min_days ({self.min_days:g}) is above max_days ({self.max_days:g})")
+        _check_tenor(self.max_days, self.allow_long_dated)
 
     def fingerprint(self, rate: float) -> str:
         """Short stable id of every setting that changes what gets flagged."""
@@ -131,6 +160,8 @@ def scan_snapshot(
     """Scan the expiries inside the config window, or exactly `expiries` when given."""
     results, events = [], []
     for day in (expiries if expiries is not None else expiries_in_window(snapshot, cfg)):
+        _check_tenor((expiry_datetime(cfg.root, day) - snapshot.as_of).total_seconds() / 86400,
+                     cfg.allow_long_dated)
         res = scan_expiry(snapshot, cfg.root, day, rate, cfg.min_edge, cfg.leg_filter, cfg.costs)
         results.append(res)
         legs = snapshot.legs(cfg.root, day)
@@ -149,8 +180,6 @@ def scan_american_snapshot(
     expiries: list[date] | None = None,
 ):
     """Vertical-bound scan over each expiry. Returns [(expiry, violations, skipped_legs)]."""
-    from arbsentinel.american import find_vertical_violations
-
     today = snapshot.as_of.date()
     days = expiries if expiries is not None else [
         d for d in snapshot.expiries(root) if min_days <= (d - today).days <= max_days

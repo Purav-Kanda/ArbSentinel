@@ -1,9 +1,8 @@
 import json
 
-import pytest
+from helpers import cboe_payload, make_legs, shift_call
 
 from arbsentinel.cli import main
-from helpers import cboe_payload, make_legs, shift_call
 
 STRIKES = [7600.0, 7650.0, 7700.0]
 

@@ -156,6 +156,28 @@ its own module (`neighborhood.py`) so display code cannot leak into detection. L
 the rate is not stored with an event, so `--show` uses `--rate-percent` or today's FRED rate,
 and the screen header says which.
 
+### D23. Make the wrong thing hard: a tenor limit enforced in the domain layer
+The review in C16 showed the detector gives confident false flags past about four months. A
+README warning does not stop that, so `ScanConfig` refuses a window past 120 days and
+`scan_snapshot` refuses an explicit far expiry, both with a message that names the flag that
+overrides it (`--allow-long-dated`). The check lives in the domain layer, not the CLI, so
+a script or a future caller cannot bypass it by accident. The override is part of the config
+fingerprint, so results that allowed long-dated expiries are never mixed with ones that did not.
+
+### D24. The recorder takes its clock, sleep and fetch as arguments
+The polling loop used to sit inside the CLI command and was tested by patching globals. It is
+now `recorder.record(...)`, with `fetch`, `now`, `sleep`, `say` and `warn` passed in. Tests use
+plain fakes and check the summary object it returns. The CLI shrinks to wiring. Behaviour is
+unchanged (the old CLI tests pass untouched); what improved is that the logic can be tested
+without touching `time` or `cboe` globally.
+
+### D25. Reject bad numbers at the door, in the type
+`Quote` raises `ValueError` for NaN or infinite prices and sizes. Both parsers already count a
+`ValueError` on a row as an unparsed row, so one validation point protects every source.
+Doing it only in `is_two_sided` would not have helped: NaN compares False with everything, so a
+NaN size slips past a "size below minimum" check. An unusable spot becomes `None` instead of
+failing the whole snapshot, because the detector never uses the spot.
+
 ## 2. Challenges and what I did
 
 ### C1. The planned data source could not do the job
@@ -247,8 +269,40 @@ instead of 19 expiries and raw medians) gave +8.39 points against the first anal
 That rules out a fitting artifact. It does not explain the gap, and it is still one
 after-hours snapshot.
 
+### C16. A debug pass found that long-dated flags were rate error
+Running `scan` over a wide window (`--max-days 400`) on the saved chain gave 575 and 4,461
+"violations" on the two longest expiries (250 and 342 days) and an inconsistent forward band
+from about 126 days out. The default 7 to 60 day window had hidden it. I suspected the 3-month
+rate and tested that by solving, per expiry, for the rate that makes the implied forwards flat
+across strikes (flat slope of forward against strike, strikes within 15% of the forward):
+
+| expiry | days out | rate that flattens the forwards (continuous) |
+|---|---|---|
+| 2026-12-31 | 69 | 4.27% |
+| 2027-01-29 | 98 | 4.38% |
+| 2027-03-31 | 159 | 4.60% |
+| 2027-06-30 | 250 | 4.73% |
+| 2027-09-30 | 342 | 4.85% |
+
+The scan used 4.20% (continuous, from the 3-month yield). The shortfall grows with tenor and
+passes the 25 bp the cost floor allows for around 4 months. The flagged pairs were far-wing
+pairs (for example K=9285 against K=4800) where a small rate error multiplies by a wide strike gap. The
+caveats: this is one snapshot, after the close, and the "flattening rate" is my own calculation
+on quote midpoints, so I treat it as strong evidence for the cause, not a proof. It is also not
+the same as a Treasury rate: FRED's 1-year yield on 2026-10-22 was 4.41% (bond-equivalent), well
+below 4.85%, so tenor-matching Treasuries alone would not have fixed it. D23 is the response.
+
+### C17. Fuzzing found three bugs hand-written tests missed
+Feeding 3,000 randomly corrupted chains (nulls, strings, NaN, infinity, negatives, missing
+fields) to the parser and detectors found: a bad `current_price` raised a raw `ValueError`,
+which the recorder does not catch, so one malformed response would have ended a day-long
+recording; infinite quotes passed validation and produced an infinite "violation"; and
+`spot_check` divided by zero on a spot of 0. All fixed (D25) with regression tests. The fuzz
+script is throwaway and not part of the test suite, because random-input tests that can fail
+intermittently are worse than none; each bug has a fixed, deterministic test instead.
+
 ## 3. Testing record
-221 test cases (parametrized cases counted; not a quality claim by itself). Mutation checks
+255 test cases (parametrized cases counted; not a quality claim by itself). Mutation checks
 run so far: mids instead of bid/ask, wrong discount direction, `>=` instead of `>`, dropped
 width term in the call slope bound, wrong leg price in the monotone bound, flipped put
 slope sign, size boundary `<` vs `<=`, flipped rate-term sign, flipped expected side,
@@ -256,7 +310,10 @@ wrong z in the interval, duplicate events allowed, non-atomic label import, remo
 self-pair guard. A second round on the newer code: incidents never merged, non-transitive
 grouping, culprit tie-break, market open and close boundaries, weekend off-by-one, fingerprint
 including the fetch time, silently blending configs, recorder never skipping unchanged content,
-spotcheck window bound, gap sign and implied-yield sign. All 12 were caught. Everything is
+spotcheck window bound, gap sign and implied-yield sign. All 12 were caught. A third round on the recorder
+and tenor guard (unchanged counted as stored, sleeping after the last poll, failures not counted,
+waiting consuming a poll, closed days not stopping, guard disabled, off-by-one at the limit,
+explicit expiry unchecked) was caught the same way. Everything is
 caught except the one equivalent mutant noted in C11.
 
 ## 4. Not done yet (so nothing here is claimed)

@@ -1,9 +1,9 @@
-import csv
 import json
 import re
 from datetime import date, datetime, timezone
 
 import pytest
+from helpers import AS_OF, cboe_payload, make_legs, read_csv, shift_call, write_csv
 
 from arbsentinel import cli
 from arbsentinel.cli import main
@@ -11,7 +11,6 @@ from arbsentinel.filters import CostModel, LegFilter
 from arbsentinel.pipeline import ScanConfig, expiries_in_window, scan_snapshot
 from arbsentinel.sources import alpaca, cboe
 from arbsentinel.store import Store
-from helpers import AS_OF, cboe_payload, make_legs, shift_call
 
 STRIKES = [7500.0 + 25 * i for i in range(12)]
 F = 7650.0
@@ -183,7 +182,7 @@ def test_market_hours_mode_waits_for_the_open_polls_then_stops_at_the_close(tmp_
     db = tmp_path / "x.db"
     code = main(["record", "--db", str(db), "--count", "50", "--interval", "5", "--market-hours-only"])
     out = capsys.readouterr().out
-    assert code == 0 and "before the open: waiting" in out and "market after: stopping" in out
+    assert code == 0 and "before the open: waiting" in out and "market closed for the day: stopping" in out
     with Store(db) as s:
         assert s.count_snapshots() == 2                  # only the two in-hours polls
     assert sleeps == [5.0, 5.0, 5.0]
@@ -192,7 +191,7 @@ def test_market_hours_mode_waits_for_the_open_polls_then_stops_at_the_close(tmp_
 def test_market_hours_mode_does_nothing_on_a_weekend(tmp_path, monkeypatch, capsys):
     _clock(monkeypatch, "2026-10-24T15:00:00+00:00")     # Saturday
     assert main(["record", "--db", str(tmp_path / "x.db"), "--market-hours-only"]) == 0
-    assert "market closed day: stopping" in capsys.readouterr().out
+    assert "market closed today: stopping" in capsys.readouterr().out
 
 
 def shift_payload(delta):
@@ -223,13 +222,11 @@ def test_replay_label_precision_workflow(tmp_path, capsys):
 
     out_csv = tmp_path / "ev.csv"
     assert main(["events", "--db", str(db), "--export", str(out_csv)]) == 0
-    rows = list(csv.DictReader(open(out_csv)))
+    rows = read_csv(out_csv)
     assert len(rows) == 6 and rows[0]["n_pairs"] == "11"
     for i, row in enumerate(rows):
         row["label"] = "real" if i % 3 == 0 else "noise"
-    with open(out_csv, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
-        w.writeheader(); w.writerows(rows)
+    write_csv(out_csv, rows)
     assert main(["events", "--db", str(db), "--import", str(out_csv)]) == 0
     capsys.readouterr()
     main(["precision", "--db", str(db)])
@@ -300,24 +297,17 @@ def test_status_reports_snapshots_and_labelling_progress(tmp_path, capsys):
     assert main(["replay", "--db", str(db), "--rate-percent", "0"]) == 0
     capsys.readouterr()
     assert main(["status", "--db", str(db)]) == 0
-    out = capsys.readouterr().out
-    assert "1 incident(s), 0 labelled, 1 to go" in out
-    csv_path = tmp_path / "e.csv"
-    main(["events", "--db", str(db), "--export", str(csv_path)])
-    csv_path.write_text(_label_first(csv_path))
-    main(["events", "--db", str(db), "--import", str(csv_path)])
+    assert "1 incident(s), 0 labelled, 1 to go" in capsys.readouterr().out
+
+    labels = tmp_path / "e.csv"
+    main(["events", "--db", str(db), "--export", str(labels)])
+    rows = read_csv(labels)
+    rows[0]["label"] = "real"
+    write_csv(labels, rows)
+    main(["events", "--db", str(db), "--import", str(labels)])
     capsys.readouterr()
     main(["status", "--db", str(db)])
     assert "1 incident(s), 1 labelled, 0 to go" in capsys.readouterr().out
-
-
-def _label_first(path):
-    import csv, io
-    rows = list(csv.reader(path.open(newline="")))
-    rows[1][rows[0].index("label")] = "real"
-    buf = io.StringIO()
-    csv.writer(buf, lineterminator="\n").writerows(rows)
-    return buf.getvalue()
 
 
 def test_status_on_an_empty_database(tmp_path, capsys):
@@ -327,3 +317,43 @@ def test_status_on_an_empty_database(tmp_path, capsys):
     assert main(["status", "--db", str(db)]) == 0
     out = capsys.readouterr().out
     assert "snapshots: 0" in out and "events: none yet" in out
+
+
+# ---- long-dated guard -----------------------------------------------------------
+
+def far_payload():
+    return cboe_payload(make_legs(F, STRIKES), expiry_symbol="270930")      # 342 days after AS_OF
+
+
+def test_window_past_the_tenor_limit_is_refused_unless_allowed():
+    from arbsentinel.pipeline import MAX_PARITY_DAYS, LongDatedError
+    with pytest.raises(LongDatedError, match="allow-long-dated"):
+        ScanConfig(max_days=MAX_PARITY_DAYS + 1)
+    ScanConfig(max_days=MAX_PARITY_DAYS)                                    # the limit itself is allowed
+    assert ScanConfig(max_days=400, allow_long_dated=True).max_days == 400
+
+
+def test_inverted_window_is_refused():
+    with pytest.raises(ValueError, match="above max_days"):
+        ScanConfig(min_days=30, max_days=10)
+
+
+def test_explicit_far_expiry_is_refused_even_with_a_default_window():
+    from arbsentinel.pipeline import LongDatedError
+    snap = cboe.parse_chain(far_payload())
+    with pytest.raises(LongDatedError):
+        scan_snapshot(snap, ScanConfig(), 0.0, [date(2027, 9, 30)])
+    results, _ = scan_snapshot(snap, ScanConfig(allow_long_dated=True), 0.0, [date(2027, 9, 30)])
+    assert results[0].tau * 365 > 300
+
+
+def test_cli_explains_the_limit_and_the_flag_overrides_it(tmp_path, capsys):
+    path = tmp_path / "far.json"
+    path.write_text(json.dumps(far_payload()))
+    args = ["scan", "--file", str(path), "--rate-percent", "0", "--expiry", "2027-09-30"]
+    assert main(args) == 1
+    assert "past the 120-day limit" in capsys.readouterr().err
+    assert main(args + ["--allow-long-dated"]) == 0
+    assert "SPXW 2027-09-30" in capsys.readouterr().out
+    assert main(["scan", "--file", str(path), "--rate-percent", "0", "--max-days", "400"]) == 1
+    capsys.readouterr()

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import csv
 import math
 from datetime import datetime, timezone
 
-from arbsentinel.models import Right, Quote
+from arbsentinel.models import Quote, Right
 
 AS_OF = datetime(2026, 10, 23, 22, 0, 0, tzinfo=timezone.utc)
 EXPIRY_ISO = "2026-11-20"
@@ -52,3 +53,16 @@ def cboe_payload(legs, root="SPXW", expiry_symbol=EXPIRY_SYMBOL, spot=7650.0):
         "timestamp": AS_OF.strftime("%Y-%m-%d %H:%M:%S"),
         "data": {"current_price": spot, "options": rows},
     }
+
+
+def read_csv(path):
+    """All rows of a CSV file as dicts (the handle is closed before returning)."""
+    with open(path, newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+def write_csv(path, rows):
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)

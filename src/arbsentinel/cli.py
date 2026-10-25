@@ -9,12 +9,13 @@ import time
 from collections import Counter
 from datetime import date, datetime, timezone
 from pathlib import Path
+from statistics import median
 
-from arbsentinel import neighborhood, pipeline
-from arbsentinel.expiry import UnsupportedRootError
+from arbsentinel import neighborhood, pipeline, recorder
+from arbsentinel.expiry import UnsupportedRootError, expiry_datetime, years_between
 from arbsentinel.filters import CostModel, LegFilter
-from arbsentinel.marketclock import session_state
 from arbsentinel.models import ChainSnapshot
+from arbsentinel.parity import build_intervals
 from arbsentinel.rates import RateUnavailableError, fetch_risk_free_rate, to_continuous
 from arbsentinel.recall import DEFAULT_MULTIPLES, detection_thresholds, run_recall
 from arbsentinel.sources import alpaca, cboe
@@ -28,6 +29,13 @@ EXPECTED_ERRORS = (
 
 
 # ---- argument plumbing ----------------------------------------------------------
+
+def _parity_args(p: argparse.ArgumentParser) -> None:
+    """Flags shared by the commands that run the parity detector (not the spot diagnostic)."""
+    _common_scan_args(p)
+    p.add_argument("--allow-long-dated", action="store_true",
+                   help="scan expiries past the 120-day limit where the 3-month rate is a poor proxy")
+
 
 def _common_scan_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--root", default="SPXW")
@@ -44,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command")
 
     scan = sub.add_parser("scan", help="check European put-call parity on a live or saved SPX chain")
-    _common_scan_args(scan)
+    _parity_args(scan)
     scan.add_argument("--expiry", type=date.fromisoformat, help="one expiry, YYYY-MM-DD (default: window)")
     scan.add_argument("--top", type=int, default=5, help="violations to print per expiry")
 
@@ -61,7 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     _common_scan_args(sp)
 
     rc = sub.add_parser("recall", help="synthetic-injection recall curve on a saved or live clean chain")
-    _common_scan_args(rc)
+    _parity_args(rc)
     rc.add_argument("--expiry", type=date.fromisoformat, required=True)
     rc.add_argument("--trials", type=int, default=100, help="injections per size")
     rc.add_argument("--seed", type=int, default=0)
@@ -74,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="wait for the open, poll only 9:30-16:15 ET, stop at the close or on a weekend")
 
     rep = sub.add_parser("replay", help="rescan stored snapshots and save flagged events")
-    _common_scan_args(rep)
+    _parity_args(rep)
     rep.add_argument("--db", type=Path, required=True)
 
     ev = sub.add_parser("events", help="export events for labelling, or import labels")
@@ -103,6 +111,7 @@ def _config(args) -> pipeline.ScanConfig:
     return pipeline.ScanConfig(
         root=args.root, min_days=args.min_days, max_days=args.max_days, min_edge=args.min_edge,
         leg_filter=None if args.raw else LegFilter(), costs=None if args.raw else CostModel(),
+        allow_long_dated=args.allow_long_dated,
     )
 
 
@@ -139,14 +148,15 @@ def _cmd_scan(args) -> int:
     if not results:
         print(f"error: no {args.root} expiry between {cfg.min_days:g} and {cfg.max_days:g} days out", file=sys.stderr)
         return 1
-    age = (datetime.now(timezone.utc) - snapshot.as_of).total_seconds() / 60
+    age = (_utcnow() - snapshot.as_of).total_seconds() / 60
     print(f"snapshot {snapshot.as_of.isoformat()} ({age:.0f} min old), unparsed rows: {snapshot.n_unparsed}")
     print(f"r={rate:.4%} ({note}); {_describe_filters(cfg)}")
     for res in results:
         print(f"\n{res.root} {res.expiry}  T={res.tau * 365:.1f}d")
         print(f"strikes used: {len(res.intervals)}  skipped: {dict(Counter(s.reason for s in res.skipped)) or 0}")
         if res.time_unverified:
-            print(f"time filters could not be checked on {res.time_unverified} strikes (source has no quote timestamps)")
+            print(f"time filters could not be checked on {res.time_unverified} strikes "
+                  "(source has no quote timestamps)")
         band = res.consensus_band
         if band:
             print(f"forward consensus band: low={band[0]:.2f} high={band[1]:.2f} "
@@ -182,7 +192,6 @@ def _cmd_recall(args) -> int:
     snapshot = _snapshot(args)
     rate, note = _rate(args)
     cfg = _config(args)
-    from arbsentinel.expiry import expiry_datetime, years_between
     tau = years_between(snapshot.as_of, expiry_datetime(args.root, args.expiry))
     legs = snapshot.legs(args.root, args.expiry)
     rep = run_recall(legs, rate, tau, snapshot.as_of, DEFAULT_MULTIPLES, args.trials, args.seed,
@@ -203,10 +212,6 @@ def _cmd_recall(args) -> int:
 
 def _print_thresholds(legs, rate, tau, as_of, cfg, seed) -> None:
     """Smallest detectable upward pricing error, in points and dollars, by distance from the forward."""
-    from statistics import median
-
-    from arbsentinel.parity import build_intervals
-
     ivs, _ = build_intervals(legs, rate, tau, cfg.leg_filter, as_of)
     if not ivs:
         return
@@ -231,7 +236,7 @@ def _cmd_spotcheck(args) -> int:
     snapshot = _snapshot(args)
     rate, note = _rate(args)
     res = spot_check(snapshot, args.root, rate, args.min_days, args.max_days)
-    age = (datetime.now(timezone.utc) - snapshot.as_of).total_seconds() / 60
+    age = (_utcnow() - snapshot.as_of).total_seconds() / 60
     print(f"snapshot {snapshot.as_of.isoformat()} ({age:.0f} min old), r={rate:.4%} ({note})")
     print(f"expiries fitted: {res.n_expiries}   max residual of forwards vs fitted curve: {res.max_residual:.2f} pts")
     print(f"implied dividend yield q = {res.implied_q:.2%}  (a sound curve should give a plausible SPX yield)")
@@ -245,39 +250,15 @@ def _cmd_spotcheck(args) -> int:
 
 
 def _cmd_record(args) -> int:
-    stored = unchanged = failed = polls = 0
     with Store(args.db) as store:
-        while polls < args.count:
-            if args.market_hours_only:
-                state = session_state(_utcnow())
-                if state in ("after", "closed_day"):
-                    print(f"market {state.replace('_', ' ')}: stopping")
-                    break
-                if state == "before":
-                    print("before the open: waiting")
-                    time.sleep(args.interval)
-                    continue
-            polls += 1
-            try:
-                payload = cboe.fetch_payload()
-                snap = cboe.parse_chain(payload)
-                fingerprint = cboe.content_fingerprint(payload)
-                if fingerprint == store.last_content_hash("cboe"):
-                    unchanged += 1
-                    print(f"[{polls}/{args.count}] {snap.as_of.isoformat()} unchanged since last snapshot, skipped")
-                else:
-                    sid = store.add_snapshot("cboe", snap.as_of, payload, fingerprint)
-                    stored += bool(sid)
-                    print(f"[{polls}/{args.count}] {snap.as_of.isoformat()} "
-                          f"{'stored' if sid else 'duplicate time, skipped'} ({len(snap.quotes)} quotes)")
-            except (cboe.SourceUnavailableError, cboe.SourceFormatError) as exc:
-                failed += 1  # a long recording must survive one bad poll
-                print(f"[{polls}/{args.count}] poll failed: {exc}", file=sys.stderr)
-            if polls < args.count:
-                time.sleep(args.interval)
-        print(f"done: {stored} stored, {unchanged} unchanged, {failed} failed, "
+        summary = recorder.record(
+            store, count=args.count, interval=args.interval, market_hours_only=args.market_hours_only,
+            fetch=cboe.fetch_payload, now=_utcnow, sleep=time.sleep,
+            say=print, warn=lambda msg: print(msg, file=sys.stderr),
+        )
+        print(f"done: {summary.stored} stored, {summary.unchanged} unchanged, {summary.failed} failed, "
               f"{store.count_snapshots()} snapshots in {args.db}")
-    return 1 if polls and not (stored or unchanged) else 0
+    return 1 if summary.total_failure else 0
 
 
 def _cmd_replay(args) -> int:
@@ -349,7 +330,8 @@ def _cmd_precision(args) -> int:
 
 COMMANDS = {
     "scan": _cmd_scan, "spotcheck": _cmd_spotcheck, "scan-american": _cmd_scan_american, "recall": _cmd_recall,
-    "record": _cmd_record, "replay": _cmd_replay, "events": _cmd_events, "status": _cmd_status, "precision": _cmd_precision,
+    "record": _cmd_record, "replay": _cmd_replay, "events": _cmd_events, "status": _cmd_status,
+    "precision": _cmd_precision,
 }
 
 

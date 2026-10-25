@@ -31,20 +31,22 @@ class LegFilter:
     def quote_reason(self, quote: Quote, as_of: datetime) -> str | None:
         if min(quote.bid_size, quote.ask_size) < self.min_size:
             return "size_below_min"
-        if self.max_quote_age_s is not None and quote.quote_time is not None:
-            if (as_of - quote.quote_time).total_seconds() > self.max_quote_age_s:
-                return "stale_quote"
-        return None
+        stale = (
+            self.max_quote_age_s is not None and quote.quote_time is not None
+            and (as_of - quote.quote_time).total_seconds() > self.max_quote_age_s
+        )
+        return "stale_quote" if stale else None
 
     def pair_reason(self, call: Quote, put: Quote, as_of: datetime) -> str | None:
         for name, quote in (("call", call), ("put", put)):
             why = self.quote_reason(quote, as_of)
             if why:
                 return f"{name}_{why}"
-        if self.max_call_put_gap_s is not None and call.quote_time and put.quote_time:
-            if abs((call.quote_time - put.quote_time).total_seconds()) > self.max_call_put_gap_s:
-                return "call_put_time_gap"
-        return None
+        out_of_sync = (
+            self.max_call_put_gap_s is not None and call.quote_time and put.quote_time
+            and abs((call.quote_time - put.quote_time).total_seconds()) > self.max_call_put_gap_s
+        )
+        return "call_put_time_gap" if out_of_sync else None
 
     def time_checks_unverifiable(self, *quotes: Quote) -> bool:
         """True if a time check is switched on but a quote has no timestamp to check."""

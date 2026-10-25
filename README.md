@@ -22,7 +22,8 @@ the "violation". The hard part is not the formula, it is not crying wolf.
 ```bash
 git clone <this repo> && cd arbsentinel
 pip install -e ".[dev]"
-pytest
+pytest          # tests
+ruff check .    # style and bug-pattern checks
 ```
 
 Python 3.10+. The core uses only the standard library (plus `tzdata` on Windows).
@@ -149,6 +150,12 @@ results from different scan settings.
 * The tool has been run on one real snapshot, after the close. Zero violations on a calm
   snapshot says nothing about precision, and recall here is synthetic.
 * SPXW weeklies only for parity (European, PM-settled). AM-settled SPX is refused.
+* Parity refuses expiries more than 120 days out unless you pass `--allow-long-dated`. On the
+  one snapshot I checked, the rate that made the forwards consistent was 4.38% at 98 days,
+  4.60% at 159 and 4.85% at 342, against the 4.20% 3-month rate we use. Past about 4 months
+  that gap is bigger than the cost floor allows for, and the 250 and 342 day expiries produced
+  thousands of violating pairs (one incident each) that were rate error, not arbitrage. 120 is a guard rail picked from one
+  snapshot, not a measured constant.
 * Cboe's public delayed-quotes endpoint is about 15 minutes delayed, unofficial, and its
   terms of use have not been reviewed. It could change without notice.
 * That feed has one timestamp per chain, so the quote-staleness and call/put sync-gap

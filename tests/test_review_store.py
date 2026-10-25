@@ -1,13 +1,12 @@
-import csv
 import sqlite3
 from datetime import date
 
 import pytest
+from helpers import AS_OF, read_csv, write_csv
 
 from arbsentinel.pipeline import Event
 from arbsentinel.review import PrecisionReport, wilson_interval
 from arbsentinel.store import LabelFileError, Store
-from helpers import AS_OF
 
 
 def ev(sell=7650.0, buy=7600.0, edge=1.0):
@@ -82,7 +81,7 @@ def test_n_pairs_is_stored_and_exported(store, tmp_path):
     store.add_events(sid, "c", [Event(e.kind, e.root, e.expiry, e.sell_strike, e.buy_strike,
                                        e.edge_points, e.floor_points, e.summary, n_pairs=7)])
     store.export_events_csv(tmp_path / "x.csv")
-    assert list(csv.DictReader(open(tmp_path / "x.csv")))[0]["n_pairs"] == "7"
+    assert read_csv(tmp_path / "x.csv")[0]["n_pairs"] == "7"
 
 
 def test_snapshot_content_hash_roundtrip(store):
@@ -114,14 +113,12 @@ def test_export_label_import_roundtrip_and_precision(store, tmp_path):
     store.add_events(sid, "c", [ev(7650.0, 7600.0), ev(7700.0, 7600.0), ev(7750.0, 7600.0), ev(7800.0, 7600.0)])
     n, path = _export(store, tmp_path)
     assert n == 4
-    rows = list(csv.DictReader(open(path)))
+    rows = read_csv(path)
     assert rows[0]["label"] == "" and "SPXW" in rows[0]["root"]
-    for row, label in zip(rows, ["real", "NOISE", "unclear", ""]):   # case-insensitive, blank = skip
+    for row, label in zip(rows, ["real", "NOISE", "unclear", ""], strict=True):   # case-insensitive, blank = skip
         row["label"] = label
     rows[1]["note"] = "call quote 40s stale"
-    with open(path, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
-        w.writeheader(); w.writerows(rows)
+    write_csv(path, rows)
     assert store.import_labels_csv(path) == 3
     rep = store.precision_report()
     assert (rep.real, rep.noise, rep.unclear, rep.unlabeled) == (1, 1, 1, 1)
@@ -134,11 +131,9 @@ def test_bad_label_changes_nothing(store, tmp_path):
     sid = store.add_snapshot("cboe", AS_OF, {})
     store.add_events(sid, "c", [ev(7650.0, 7600.0), ev(7700.0, 7600.0)])
     _, path = _export(store, tmp_path)
-    rows = list(csv.DictReader(open(path)))
+    rows = read_csv(path)
     rows[0]["label"], rows[1]["label"] = "real", "maybe"
-    with open(path, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
-        w.writeheader(); w.writerows(rows)
+    write_csv(path, rows)
     with pytest.raises(LabelFileError):
         store.import_labels_csv(path)
     assert store.precision_report().real == 0           # the valid first row was NOT applied

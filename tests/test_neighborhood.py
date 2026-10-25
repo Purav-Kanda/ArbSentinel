@@ -1,12 +1,12 @@
 from datetime import date
 
 import pytest
+from helpers import AS_OF, cboe_payload, make_legs, shift_call
 
 from arbsentinel.cli import main
 from arbsentinel.neighborhood import neighborhood, render
 from arbsentinel.sources import cboe
 from arbsentinel.store import LabelFileError, Store
-from helpers import AS_OF, cboe_payload, make_legs, shift_call
 
 STRIKES = [7500.0 + 25 * i for i in range(12)]
 EXPIRY = date(2026, 11, 20)
@@ -78,7 +78,6 @@ def test_cli_show_unknown_event_is_a_clean_error(tmp_path, capsys):
 
 
 def test_store_event_context_unknown_id_raises(tmp_path):
-    with Store(tmp_path / "a.db") as store:
-        with pytest.raises(LabelFileError):
-            store.event_context(1)
+    with Store(tmp_path / "a.db") as store, pytest.raises(LabelFileError):
+        store.event_context(1)
 

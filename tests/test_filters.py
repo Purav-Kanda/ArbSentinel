@@ -1,13 +1,13 @@
 import math
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 import pytest
+from helpers import AS_OF, make_legs, shift_call
 
 from arbsentinel.filters import CostModel, LegFilter
 from arbsentinel.models import Quote, Right
 from arbsentinel.parity import ForwardInterval, build_intervals, find_violations
-from helpers import AS_OF, make_legs, shift_call
 
 T0 = AS_OF
 

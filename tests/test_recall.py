@@ -1,6 +1,6 @@
-import math
 
 import pytest
+from helpers import AS_OF, make_legs, shift_call
 
 from arbsentinel.filters import CostModel
 from arbsentinel.models import Right
@@ -12,7 +12,6 @@ from arbsentinel.recall import (
     run_recall,
     shift_quote,
 )
-from helpers import AS_OF, make_legs, shift_call
 
 STRIKES = [7500.0 + 25 * i for i in range(20)]
 F = 7650.0

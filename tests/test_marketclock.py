@@ -1,10 +1,10 @@
 from datetime import datetime, timezone
 
 import pytest
+from helpers import cboe_payload, make_legs
 
 from arbsentinel.marketclock import session_state
 from arbsentinel.sources.cboe import SourceFormatError, content_fingerprint
-from helpers import cboe_payload, make_legs
 
 UTC = timezone.utc
 

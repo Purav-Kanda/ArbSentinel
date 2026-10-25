@@ -2,11 +2,11 @@ import math
 from datetime import date
 
 import pytest
+from helpers import AS_OF, make_legs
 
 from arbsentinel.expiry import expiry_datetime, years_between
 from arbsentinel.models import ChainSnapshot, Contract
 from arbsentinel.spotcheck import fit_log_linear, spot_check
-from helpers import AS_OF, make_legs
 
 S0, CARRY, RATE = 7600.0, 0.03, 0.04
 EXPIRIES = [date(2026, 11, 13), date(2026, 11, 20), date(2026, 11, 27), date(2026, 12, 4), date(2026, 12, 11)]

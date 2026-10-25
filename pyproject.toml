@@ -14,7 +14,7 @@ authors = [{ name = "Purav Kanda" }]
 dependencies = ["tzdata; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 arbsentinel = "arbsentinel.cli:main"
@@ -25,3 +25,11 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+# errors, pyflakes, warnings, bugbear, simplify, pyupgrade, import order
+select = ["E", "F", "W", "B", "SIM", "UP", "I"]

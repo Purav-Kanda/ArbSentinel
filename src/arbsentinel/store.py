@@ -11,9 +11,9 @@ import csv
 import gzip
 import json
 import sqlite3
-from datetime import date, datetime, timezone
+from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
 
 from arbsentinel.pipeline import Event
 from arbsentinel.review import LABELS, PrecisionReport
@@ -70,7 +70,7 @@ class Store:
     def close(self) -> None:
         self.db.close()
 
-    def __enter__(self) -> "Store":
+    def __enter__(self) -> Store:
         return self
 
     def __exit__(self, *exc) -> None:

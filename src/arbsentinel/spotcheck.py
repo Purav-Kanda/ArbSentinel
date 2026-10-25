@@ -55,7 +55,7 @@ def fit_log_linear(points: list[tuple[float, float]]) -> tuple[float, float]:
         raise ValueError("all expiries have the same time to expiry")
     mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
     sxx = sum((x - mx) ** 2 for x in xs)
-    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / sxx
     return math.exp(my - slope * mx), slope
 
 

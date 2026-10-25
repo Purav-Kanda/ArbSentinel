@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import urllib.request
 from datetime import datetime, timezone
 
@@ -71,6 +72,15 @@ def _parse_trade_time(raw: object) -> datetime | None:
     return local.astimezone(timezone.utc)
 
 
+def _parse_spot(raw: object) -> float | None:
+    """The quoted index level, or None if absent or unusable. The detector never needs it."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
 def parse_chain(payload: dict) -> ChainSnapshot:
     try:
         as_of = datetime.strptime(payload["timestamp"], "%Y-%m-%d %H:%M:%S").replace(
@@ -81,7 +91,7 @@ def parse_chain(payload: dict) -> ChainSnapshot:
     except (KeyError, TypeError, ValueError) as exc:
         raise SourceFormatError(f"unexpected Cboe payload shape: {exc!r}") from exc
 
-    spot = data.get("current_price")
+    spot = _parse_spot(data.get("current_price"))
     quotes: dict[Contract, Quote] = {}
     unparsed = 0
     for row in rows:
@@ -98,7 +108,7 @@ def parse_chain(payload: dict) -> ChainSnapshot:
             unparsed += 1  # counted and reported, never silently dropped
     return ChainSnapshot(
         as_of=as_of,
-        spot=float(spot) if spot is not None else None,
+        spot=spot,
         quotes=quotes,
         n_unparsed=unparsed,
     )

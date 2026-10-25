@@ -1,10 +1,10 @@
 from datetime import date, datetime, timezone
 
 import pytest
+from helpers import cboe_payload, make_legs
 
 from arbsentinel.models import Contract, Right
 from arbsentinel.sources.cboe import SourceFormatError, parse_chain
-from helpers import cboe_payload, make_legs
 
 
 def test_occ_symbol_parses_strike_and_expiry():
@@ -54,7 +54,11 @@ def test_missing_or_blank_trade_time_becomes_none():
     assert all(q.last_trade_time is None for q in parse_chain(payload).quotes.values())
 
 
-@pytest.mark.parametrize("broken", [{}, {"timestamp": "2026-10-23 22:00:00"}, {"timestamp": "yesterday", "data": {"options": []}}])
+@pytest.mark.parametrize("broken", [
+    {},
+    {"timestamp": "2026-10-23 22:00:00"},
+    {"timestamp": "yesterday", "data": {"options": []}},
+])
 def test_wrong_shape_raises_clear_error(broken):
     with pytest.raises(SourceFormatError):
         parse_chain(broken)

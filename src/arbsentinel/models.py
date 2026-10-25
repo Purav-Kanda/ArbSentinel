@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -26,7 +27,7 @@ class Contract:
     strike: float
 
     @classmethod
-    def from_occ(cls, symbol: str) -> "Contract":
+    def from_occ(cls, symbol: str) -> Contract:
         """Parse e.g. 'SPXW261120C07650000' (strike is price * 1000, 8 digits)."""
         m = _OCC.match(symbol)
         if m is None:
@@ -47,6 +48,14 @@ class Quote:
     # When the exchange stamped THIS quote. Cboe's delayed feed does not provide it
     # (None); Alpaca's snapshots do. Time-based filters only act when it is known.
     quote_time: datetime | None = None
+
+    def __post_init__(self) -> None:
+        # NaN compares False to everything, so a NaN size would slip past a size filter and an
+        # infinite price would produce an infinite "profit". Refuse them at the door; every
+        # source's parser counts a ValueError here as an unparsed row.
+        for name in ("bid", "ask", "bid_size", "ask_size"):
+            if not math.isfinite(getattr(self, name)):
+                raise ValueError(f"{name} must be a finite number, got {getattr(self, name)!r}")
 
     @property
     def is_two_sided(self) -> bool:

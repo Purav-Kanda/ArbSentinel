@@ -1,8 +1,8 @@
 # ArbSentinel: design decisions and challenges
 
 Living document. Written as the project is built, so it records what actually
-happened, including the dead ends and my own mistakes. Last updated 2026-10-24
-(session 2: noise filters, American bounds, recall harness, storage and review tooling, incidents, recorder hardening, spotcheck).
+happened, including the dead ends and my own mistakes. Last updated 2026-10-27
+(session 3: preflight check, the plan for the first real recording, and a plain-English guide in section 6).
 
 ## 1. Decisions
 
@@ -178,6 +178,23 @@ Doing it only in `is_two_sided` would not have helped: NaN compares False with e
 NaN size slips past a "size below minimum" check. An unusable spot becomes `None` instead of
 failing the whole snapshot, because the detector never uses the spot.
 
+### D26. `preflight`: fail before a run that cannot be repeated
+A volatile market day happens once. If the recording dies at 2pm because the disk is full, the
+database sits in a synced folder, or the feed is blocked, that day is gone. `arbsentinel preflight`
+checks Python version, that the database folder is writable and not cloud-synced, that the Cboe
+feed answers and parses, how much disk the planned polls will use (it measures a real snapshot),
+that FRED answers, and when the market next opens. Each check is `ok`, `warn` or `fail`; any
+`fail` gives a non-zero exit code. A missing FRED rate is only a `warn`, because recording does not
+use the rate (replay does). A cloud-synced folder is a `warn`, not a `fail`, because it may work,
+but the message says what can go wrong. Every outside dependency is passed in, so the checks are
+tested without a network.
+
+### D27. The labelling rubric is fixed before any real event exists
+If I write the rules for "real" and "noise" after seeing the flagged events, I will unconsciously
+pick rules that make the precision number look good. So the rules are written now, in section 6.4,
+before the first recording. They are not tuned later. If we change them, that is reported as a
+second labelling pass, not as a replacement.
+
 ## 2. Challenges and what I did
 
 ### C1. The planned data source could not do the job
@@ -302,7 +319,7 @@ script is throwaway and not part of the test suite, because random-input tests t
 intermittently are worse than none; each bug has a fixed, deterministic test instead.
 
 ## 3. Testing record
-255 test cases (parametrized cases counted; not a quality claim by itself). Mutation checks
+285 test cases (parametrized cases counted; not a quality claim by itself). Mutation checks
 run so far: mids instead of bid/ask, wrong discount direction, `>=` instead of `>`, dropped
 width term in the call slope bound, wrong leg price in the monotone bound, flipped put
 slope sign, size boundary `<` vs `<=`, flipped rate-term sign, flipped expected side,
@@ -329,3 +346,165 @@ Why the forward form avoids spot and dividends. Why bid/ask beats mid and why in
 overlapping is the right test. Why no max-spread filter. What each part of the cost floor
 is for. Why recall is a curve and why it is not precision. What the 8-point spot gap could
 and could not be. Why the wings are blind. Why incidents, not pairs, are the unit of precision.
+
+## 6. Plain-English guide, and what we are doing now (session 3, 2026-10-27)
+
+This section is for you to read and be able to explain out loud. No new maths, just the same
+ideas said simply, with a small example you can do on paper.
+
+### 6.1 The whole project in one paragraph
+Option prices cannot be set completely independently. Prices at different strikes are tied
+together by rules. If the prices on screen break a rule, then either the market really is
+mispriced or the screen is showing bad data. ArbSentinel checks the rules on a real option chain
+and flags breaks. The hard part is not finding breaks, it is telling a real break from a bad
+quote. So the project has two halves: a detector, and a way to measure how often its flags are
+real. We built the detector and tested it on fake errors we planted. We have NOT yet measured how
+often its flags on real data are real. That measurement (precision) is what we do next, and it
+needs real data from a busy market day.
+
+### 6.2 The main rule, with numbers you can check by hand
+Put-call parity says: for the same strike and expiry, (call price - put price) is fixed by where
+the index is going to be at expiry (the forward price, F). Rearranged, every strike lets you work
+out F from its call and put. If two strikes imply different F, something is off.
+
+We use real buy and sell prices, not the middle:
+- You can sell at the **bid** and buy at the **ask**. The middle (mid) is a price nobody offers you.
+- So each strike gives a range for F, not a point:
+  low = K + (call bid - put ask), high = K + (call ask - put bid).
+
+Example, with the interest rate set to 0 to keep it simple. Say F is really 7650.
+- Strike 7650: call 50/51, put 49/50. low = 7650 + (50 - 50) = 7650. high = 7650 + (51 - 49) = 7652. Range [7650, 7652].
+- Strike 7700: call 25/26, put 75/76. low = 7700 + (25 - 76) = 7649. high = 7700 + (26 - 75) = 7651. Range [7649, 7651].
+- The ranges overlap ([7650, 7651] is in both), so no rule is broken.
+
+Now suppose the 7700 call is quoted 29/30 instead. low = 7700 + (29 - 76) = 7653, high = 7700 + (30 - 75) = 7655.
+Range [7653, 7655] against [7650, 7652]: they do not touch. The gap is 7653 - 7652 = **1 point**.
+That 1 point is the profit if you could trade both at those prices. We then ask: is 1 point more
+than what trading would cost (fees, one tick, a rate-error allowance)? Only if it beats the
+**cost floor** do we flag it. This is why wide spreads cannot cause false flags: a wide spread
+makes the ranges wider, and wider ranges overlap more easily.
+
+Why "overlap" and not "mid is different": two ranges that overlap can both be true at the same
+time, so there is no proof of anything wrong. Only non-overlapping ranges prove the prices
+cannot both be fair.
+
+### 6.3 Why we need real data now, and why today is not a recording day
+- **Recall** (what we measured so far) answers: "if I plant an error of known size, do I find it?"
+  That tests the code. It says nothing about real flags.
+- **Precision** answers: "when it flags something on real data, how often is it really wrong
+  prices and not noise?" That needs real flags, reviewed by a person.
+- A calm day gives nothing to review (our one saved snapshot gave 0 flags). A busy day, when
+  quotes move fast and some go stale, is when both real breaks and noise show up.
+- **Tomorrow, Wed Oct 28, is a good candidate.** The Fed's own calendar lists an FOMC meeting on
+  Oct 27 to 28, with a 2:00 pm entry and a 2:30 pm press conference on the 28th. (The page does
+  not say in words that 2:00 is the statement time, so treat that as likely, not confirmed.)
+- **Today the options market is already closed** (it closes at 4:15 pm Eastern; it was 4:25 pm
+  when we started). I also could not find a database in your project folder, so I am assuming
+  the Monday recording did not happen (tell me if it did and where the file is). Nothing is lost
+  except a few days.
+- The feed is delayed about 15 minutes and has one timestamp per snapshot. So the reaction to a
+  2:00 pm announcement shows up in snapshots from about 2:15 pm. And we cannot check how old each
+  individual quote is. That means stale quotes are exactly the noise we expect to see, and we
+  cannot filter them automatically. That is a limit of this free data, and it goes in the results.
+
+### 6.4 The plan
+
+**Today (about 15 minutes, on your own PC):**
+1. In the project folder run `pip install -e ".[dev]"` then `pytest`. You want 285 passed.
+2. Make a plain local folder, for example `D:\arbdata` (or any local folder outside OneDrive). Do NOT keep the database inside OneDrive:
+   a file that is written every few minutes inside a synced folder can get locked or create
+   conflict copies. This is a real problem, not a theory.
+3. Run `python -m arbsentinel preflight --db D:\arbdata\arb.db --polls 140`. You want the last line to say
+   "Ready". Send me the output if any line says `[warn]` or `[FAIL]`.
+4. Windows: set sleep to "Never" while plugged in, stay plugged in, and pause Windows updates for
+   tomorrow. Closing the laptop lid will stop the recording.
+
+**Tomorrow, Wed Oct 28:** start it about 9:00 am Eastern, before the open, then leave it:
+
+    python -m arbsentinel record --db D:\arbdata\arb.db --count 140 --interval 180 --market-hours-only
+
+It waits for 9:30, takes a snapshot every 3 minutes, skips polls where nothing changed, survives
+a failed poll, and stops by itself at 4:15 pm. 3-minute polls is about 135 snapshots and about
+240 MB. I chose 3 minutes instead of 5 so the Fed reaction gets more snapshots. That is a trade:
+more requests to Cboe's free endpoint (whose terms of use we have not read yet).
+Run `python -m arbsentinel status --db D:\arbdata\arb.db` any time to see how it is going.
+
+**Thursday Oct 29 (together):**
+1. `python -m arbsentinel replay --db D:\arbdata\arb.db` ONCE, with the default settings. Do not tune the
+   filters after looking at the results. If we change settings later, that makes a second,
+   separate result with its own config id, and we report both honestly.
+2. `python -m arbsentinel events --db D:\arbdata\arb.db --export events.csv`
+3. For each incident run `python -m arbsentinel events --db D:\arbdata\arb.db --show ID` and label it using
+   the rubric below. Put labels in the CSV, then `--import` it.
+4. `python -m arbsentinel precision --db D:\arbdata\arb.db`
+
+**Labelling rubric (written before seeing any event, see D27):**
+- **noise**: you can point at a concrete bad-quote reason on screen. Examples: a leg with only
+  1 or 2 contracts of size while its neighbours have many; a spread several times wider than the
+  neighbouring strikes; neighbouring strikes that are themselves crossed or one-sided; a
+  last-trade time hours older than the rest while the market has moved.
+- **real**: none of those reasons can be found, AND the edge is at least 2 times the cost floor.
+  The 2x is a choice I made now, not tuned. "Real" here means "looks like an executable
+  inconsistency in delayed data". We cannot trade or check live, so it does not mean proven profit.
+- **unclear**: anything else. Unclear incidents are reported next to the number, never hidden.
+
+**What the result can and cannot say (decided in advance):**
+- If there are **0 incidents** in about 135 snapshots: that is a valid finding ("0 flags across
+  N snapshots on an FOMC day"), but there is no precision number. We say that. We do not invent one.
+- If there are **a few** (say under 10): we report real/noise/unclear counts and the wide
+  confidence interval. With few events the interval is very wide, and we say so.
+- If there are **many**: we label all of them, not a sample, because that is the rule.
+- A resume line is written only from the real numbers: N incidents, how many real, the interval,
+  and the dates. One session is one session; we do not claim it works on other days.
+
+### 6.5 The rate lesson, in plain words
+The debug pass found the rate problem (C16). The simple version: parity needs an
+interest rate. We use the 3-month Treasury rate. For expiries far away, the market uses a
+different rate, the error multiplies with distance, and the tool flagged thousands of "violations"
+that were only rate error. So now it refuses expiries past 120 days. Lesson to say out loud: a
+check that is correct on the near month can be badly wrong on the far month, and the way I found
+it was by looking at a wider range than the default, not by trusting the default.
+
+### 6.6 Check yourself (answer in your own words before reading the answers)
+1. Why do we use bid and ask instead of the mid price?
+2. In the example in 6.2, why is the gap 1 point and not 4?
+3. Why can a wide bid/ask spread never cause a false flag by itself?
+4. What is the difference between recall and precision? Which one have we measured on real data?
+5. Why is the American-option rule an inequality and the European one an equality?
+6. Why are 11 violating pairs from one bad quote counted as one incident?
+7. Why do we refuse expiries more than 120 days out? What would you say if asked "is 120 exact"?
+8. Why did we write the labelling rubric before looking at events?
+9. The feed is 15 minutes delayed and has one timestamp per snapshot. Name one thing that
+   limits, and one thing it does not limit.
+10. If tomorrow gives 0 flags, what can you honestly say, and what can you not say?
+
+**Answers (try first):**
+1. Bid and ask are the prices you can actually trade at (sell at bid, buy at ask). The mid is a
+   price nobody is offering, so edges built on mids can be fake.
+2. Because the ranges are compared, not the points: the lower edge of one range (7653) minus the
+   upper edge of the other (7652) is 1. That is the part that cannot be explained by the spreads.
+3. A wider spread makes each strike's range wider. Wider ranges overlap more, so fewer pairs fail
+   the overlap test. The spread works against a flag, not for it.
+4. Recall: if I plant an error of a known size, do I find it (tests the code). Precision: of the
+   things flagged on real data, how many are really wrong prices (tests the claim). Only recall
+   (on planted errors in real chains) has been measured. Precision has not.
+5. A European option can only be exercised at expiry, so its price is pinned exactly to the
+   forward and the interest rate: an equality. An American option can be exercised early, which
+   adds value that depends on the model, so we only get one-way bounds (inequalities) that hold
+   no matter what: for example a higher strike call cannot be worth more than a lower strike call.
+6. One bad quote disagrees with every clean strike, so it creates many pairs from one cause.
+   They are not independent evidence, and counting them separately would inflate N and the
+   confidence in the result. We group pairs that share a strike into one incident.
+7. Parity needs the right interest rate. We use the 3-month Treasury rate. On the one snapshot I
+   checked, the rate that makes the forwards consistent drifts away from it as the expiry gets
+   further out, and past about 4 months the gap is larger than the cost floor allows. So long
+   expiries produced false flags. 120 days is not exact: it is a guard rail picked from one
+   snapshot, between a case that was fine (98 days) and one that was not (159 days).
+8. To avoid choosing rules that flatter the result after seeing the data. Rules fixed in advance
+   make the precision number mean something.
+9. It limits: we cannot check how old each quote is (so stale quotes are noise we can't filter),
+   and the data is not live. It does not limit: the maths of the parity test, or the
+   hand-labelling, because those only need the quotes in the snapshot.
+10. You can say "0 flags in N snapshots on an FOMC day with these settings". You cannot give a
+    precision figure, and you cannot say the tool "works" in general, because with zero flags
+    there was nothing to be right or wrong about.

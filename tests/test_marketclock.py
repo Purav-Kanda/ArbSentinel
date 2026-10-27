@@ -67,3 +67,23 @@ def test_holiday_tables_are_sane():
 def test_no_schedule_outside_2026_so_a_2027_holiday_looks_open():
     # Known limitation, pinned so nobody assumes otherwise: MLK Day 2027 (Jan 18) is not listed.
     assert session_state(datetime.fromisoformat("2027-01-18T17:00:00+00:00")) == "open"
+
+
+@pytest.mark.parametrize("now_iso,expected_iso", [
+    ("2026-10-27T20:25:00+00:00", "2026-10-28T09:30:00-04:00"),   # Tue after close -> Wed open
+    ("2026-10-28T12:00:00+00:00", "2026-10-28T09:30:00-04:00"),   # Wed 08:00 ET, before the open -> today
+    ("2026-10-28T13:30:00+00:00", "2026-10-28T09:30:00-04:00"),   # exactly 09:30 ET -> now counts
+    ("2026-10-28T13:30:01+00:00", "2026-10-29T09:30:00-04:00"),   # one second late -> tomorrow
+    ("2026-10-23T22:00:00+00:00", "2026-10-26T09:30:00-04:00"),   # Fri night -> Monday
+    ("2026-11-25T22:00:00+00:00", "2026-11-27T09:30:00-05:00"),   # Wed before Thanksgiving: skips the holiday, EST
+    ("2026-11-01T12:00:00+00:00", "2026-11-02T09:30:00-05:00"),   # Sun after DST ended: -05:00 offset
+])
+def test_next_open(now_iso, expected_iso):
+    from arbsentinel.marketclock import next_open
+    assert next_open(datetime.fromisoformat(now_iso)).isoformat() == expected_iso
+
+
+def test_next_open_needs_an_aware_time():
+    from arbsentinel.marketclock import next_open
+    with pytest.raises(ValueError):
+        next_open(datetime(2026, 10, 27, 12, 0))

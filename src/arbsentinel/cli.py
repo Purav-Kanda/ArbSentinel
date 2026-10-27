@@ -1,9 +1,10 @@
-"""Command line: scan | spotcheck | scan-american | recall | record | replay | events | status | precision."""
+"""Command line. Commands are listed in COMMANDS at the bottom; `arbsentinel --help` shows them all."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import time
 from collections import Counter
@@ -11,7 +12,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from statistics import median
 
-from arbsentinel import neighborhood, pipeline, recorder
+from arbsentinel import neighborhood, pipeline, preflight, recorder
 from arbsentinel.expiry import UnsupportedRootError, expiry_datetime, years_between
 from arbsentinel.filters import CostModel, LegFilter
 from arbsentinel.models import ChainSnapshot
@@ -97,6 +98,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="rate for --show (percent); default is FRED today, which may differ from the replay's")
     ev.add_argument("--unlabeled-only", action="store_true")
     ev.add_argument("--config-id", help="required when events exist for more than one scan setting")
+
+    pf = sub.add_parser("preflight", help="check that a long recording will work, before you start it")
+    pf.add_argument("--db", type=Path, required=True)
+    pf.add_argument("--polls", type=int, default=81,
+                    help="how many snapshots you plan to take (default 81: a full day at 5-minute polls)")
 
     st = sub.add_parser("status", help="what a database holds: snapshots, time span, labelling progress")
     st.add_argument("--db", type=Path, required=True)
@@ -308,6 +314,16 @@ def _cmd_events(args) -> int:
     return 0
 
 
+def _cmd_preflight(args) -> int:
+    checks = preflight.run_preflight(
+        db_path=args.db, polls=args.polls, python_version=sys.version_info[:2],
+        fetch_chain=cboe.fetch_payload, parse_chain=cboe.parse_chain, fetch_rate=fetch_risk_free_rate,
+        free_bytes=lambda folder: shutil.disk_usage(folder).free, now=_utcnow(),
+    )
+    print(preflight.render(checks))
+    return 0 if preflight.ready(checks) else 1
+
+
 def _cmd_status(args) -> int:
     with Store(args.db) as store:
         info = store.summary()
@@ -330,8 +346,8 @@ def _cmd_precision(args) -> int:
 
 COMMANDS = {
     "scan": _cmd_scan, "spotcheck": _cmd_spotcheck, "scan-american": _cmd_scan_american, "recall": _cmd_recall,
-    "record": _cmd_record, "replay": _cmd_replay, "events": _cmd_events, "status": _cmd_status,
-    "precision": _cmd_precision,
+    "record": _cmd_record, "replay": _cmd_replay, "events": _cmd_events, "preflight": _cmd_preflight,
+    "status": _cmd_status, "precision": _cmd_precision,
 }
 
 

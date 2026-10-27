@@ -175,3 +175,20 @@ def test_scan_expiry_rejects_expired_contracts():
     snap = _snapshot(make_legs(F, STRIKES), expiry=date(2026, 10, 22))
     with pytest.raises(ValueError):
         scan_expiry(snap, "SPXW", date(2026, 10, 22), 0.04)
+
+
+def test_the_worked_example_in_the_design_doc_is_what_the_code_computes():
+    """DESIGN_DECISIONS.md section 6.2 does this by hand with rate 0. If the code disagrees, the doc is wrong."""
+    from arbsentinel.models import Quote
+    from arbsentinel.parity import find_violations, forward_interval
+
+    a = forward_interval(Quote(50, 51, 10, 10), Quote(49, 50, 10, 10), 7650.0, rate=0.0, tau=0.08)
+    b = forward_interval(Quote(25, 26, 10, 10), Quote(75, 76, 10, 10), 7700.0, rate=0.0, tau=0.08)
+    assert (a.low, a.high) == (7650.0, 7652.0)
+    assert (b.low, b.high) == (7649.0, 7651.0)
+    assert find_violations([a, b], rate=0.0, tau=0.08) == []                     # overlap: nothing wrong
+
+    bad = forward_interval(Quote(29, 30, 10, 10), Quote(75, 76, 10, 10), 7700.0, rate=0.0, tau=0.08)
+    assert (bad.low, bad.high) == (7653.0, 7655.0)
+    (v,) = find_violations([a, bad], rate=0.0, tau=0.08)
+    assert (v.sell_strike, v.buy_strike, v.edge_points) == (7700.0, 7650.0, 1.0)  # the 1 point gap

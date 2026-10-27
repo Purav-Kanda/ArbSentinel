@@ -66,3 +66,12 @@ def test_unsupported_root_is_a_clean_error(tmp_path, capsys):
 
 def test_no_command_prints_help_and_fails(capsys):
     assert main([]) == 2
+
+
+def test_python_dash_m_entry_point_runs():
+    import subprocess
+    import sys
+    done = subprocess.run([sys.executable, "-m", "arbsentinel", "status", "--help"], capture_output=True, text=True)
+    assert done.returncode == 0 and "--db" in done.stdout
+    bare = subprocess.run([sys.executable, "-m", "arbsentinel"], capture_output=True, text=True)
+    assert bare.returncode == 2 and "usage" in bare.stdout.lower()

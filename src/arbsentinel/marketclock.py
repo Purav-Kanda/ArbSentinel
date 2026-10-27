@@ -11,7 +11,7 @@ early-close rows; it does not name SPX separately, so treat it as likely, not co
 
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 from arbsentinel.expiry import NEW_YORK
 
@@ -43,3 +43,22 @@ def session_state(now: datetime) -> str:
     if t > close_time(local.date()):
         return "after"
     return "open"
+
+
+def next_open(now: datetime) -> datetime:
+    """The next 09:30 New York open at or after `now` (timezone-aware, in New York time).
+
+    If today is a trading day and it is before 09:30, that is today's open. A weekend or a
+    listed 2026 holiday is skipped. Looks at most 10 days ahead, which covers any real gap.
+    """
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    local = now.astimezone(NEW_YORK)
+    for offset in range(11):
+        day = (local + timedelta(days=offset)).date()
+        candidate = datetime.combine(day, OPEN, tzinfo=NEW_YORK)
+        if candidate < local:
+            continue
+        if session_state(candidate) == "open":
+            return candidate
+    raise RuntimeError("no trading day found in the next 10 days")  # unreachable with real calendars

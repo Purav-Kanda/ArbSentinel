@@ -37,7 +37,8 @@ arbsentinel scan                                  # live delayed SPX chain, all 
 arbsentinel scan --expiry 2026-11-20 --raw        # one expiry, no filters or cost floor
 arbsentinel scan --file chain.json --rate-percent 4.22   # offline and reproducible
 arbsentinel spotcheck                             # market hours: is the spot gap still there?
-arbsentinel record --db data/arb.db --count 80 --interval 300 --market-hours-only
+arbsentinel preflight --db D:\arbdata\arb.db   # first: is everything ready?
+arbsentinel record --db D:\arbdata\arb.db --count 140 --interval 180 --market-hours-only   # keep the db out of OneDrive
 ```
 
 Real output from a saved 2026-10-23 snapshot:
@@ -48,6 +49,8 @@ strikes used: 435  skipped: {'call_not_two_sided': 11}
 forward consensus band: low=7647.99 high=7649.02 (consistent)
 violations: 0
 ```
+
+On Windows, if `arbsentinel` is "not recognized" (pip's script folder is not on PATH), use `python -m arbsentinel ...` instead; it is identical.
 
 With Docker: `docker build -t arbsentinel . && docker run --rm arbsentinel scan`
 
@@ -62,6 +65,7 @@ With Docker: `docker build -t arbsentinel . && docker run --rm arbsentinel scan`
 | `record` | poll the live chain into SQLite; `--market-hours-only` waits for the open and stops at the close; skips polls where the market content did not change |
 | `replay` | rescan stored snapshots, save one event per incident |
 | `events` | export events to CSV for labelling, import labels back, or `--show ID` to print the quotes around one incident (`--config-id` when several scan settings exist) |
+| `preflight` | before a long recording: checks Python, folder, feed, disk, rate and the next market open |
 | `status` | what a database holds: snapshot count, time span, labelling progress per scan setting |
 | `precision` | confirmed precision from labelled incidents, with a confidence interval |
 

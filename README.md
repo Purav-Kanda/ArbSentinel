@@ -22,8 +22,8 @@ the "violation". The hard part is not the formula, it is not crying wolf.
 ```bash
 git clone <this repo> && cd arbsentinel
 pip install -e ".[dev]"
-pytest          # tests
-ruff check .    # style and bug-pattern checks
+python -m pytest          # tests
+python -m ruff check .    # style and bug-pattern checks
 ```
 
 Python 3.10+. The core uses only the standard library (plus `tzdata` on Windows).
@@ -142,6 +142,14 @@ within 1.94 points of a smooth curve, implied dividend yield 1.33%, but the fitt
 interval half-width (1.05). Cause unknown. It reproduces under a different method from my
 first hand analysis, but it is still one after-hours snapshot, so it is not new evidence
 about the cause. To be rerun during market hours.
+
+**First live recording (2026-10-29, not a volatile day).** 115 snapshots, 09:32 to 15:23 ET,
+3-minute polls, rate 4.22%, default settings: **0 incidents flagged**. With filters and cost floor
+removed there were 4 violating pairs in 1 incident; the largest edge was 0.048 points against a
+0.074 cost floor, so nothing came close to a flag. One poll (09:41 ET) came back from Cboe with
+every bid and ask equal to 0; it was skipped correctly. The 2026-10-28 FOMC day was not
+recorded. This shows the pipeline runs end to end on live data and stays quiet on a calm day.
+It says nothing about precision, because there was nothing to label.
 
 **Precision.** Not measured. The plan: `record` snapshots through a real volatile session,
 `replay` them, export every flagged incident, label each `real`, `noise` or `unclear` by hand

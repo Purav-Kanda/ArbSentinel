@@ -232,7 +232,7 @@ Cboe gives one timestamp per chain. The planned "call and put timestamps within 
 filter cannot run on this source (D12). Paid OPRA data would restore it.
 
 ### C7. Assumptions verified by hand, not from documentation
-That the chain `timestamp` is UTC fetch time and `last_trade_time` is New York wall-clock.
+That the chain `timestamp` is UTC and roughly the time Cboe served the response (see C18: it can differ from our fetch time by tens of seconds), and `last_trade_time` is New York wall-clock.
 Both matched observations on two dates. Cboe does not document this endpoint.
 
 ### C8. I got the recall threshold wrong the first time
@@ -318,8 +318,32 @@ recording; infinite quotes passed validation and produced an infinite "violation
 script is throwaway and not part of the test suite, because random-input tests that can fail
 intermittently are worse than none; each bug has a fixed, deterministic test instead.
 
+### C18. The Cboe timestamp is not exactly our fetch time
+On the first real recording (2026-10-29, 3-minute polls), the gaps between stored timestamps
+ranged from about 2:36 to 3:47 even though the recorder sleeps a fixed 180 seconds. A gap
+shorter than the sleep cannot happen if the stamp were our fetch time, so the stamp is when
+Cboe generated or cached the response. My earlier note that it "matched the fetch time" came
+from one after-hours call and was too strong. Consequences: snapshot times are accurate to
+roughly a minute, not a second. That is negligible for time-to-expiry (a minute against
+days), so detection is unaffected, and the content fingerprint, not the timestamp, still
+decides whether a poll is new. It does mean we cannot line a snapshot up against an exact
+news second, which matters when we read the Fed reaction on a future event day.
+
+### C19. First live recording: zero flags, and one empty chain from the feed
+Recorded 2026-10-29, 09:32 to 15:23 ET, 115 snapshots, 3-minute polls. Replay with default
+settings (rate 4.22%, config 7e6ddc19a9b1) flagged 0 incidents. Sanity checks that the scan
+really ran: 25 expiries per snapshot, median 4,723 strike intervals. Raw mode (no filters, no
+floor) found 4 violating pairs in 1 incident, largest edge 0.048 points against a 0.074 floor.
+So the floor, not luck, is what kept it quiet, and the closest case was still below it.
+One snapshot (09:41 ET) had 0 usable strikes. The raw payload shows bid, ask and sizes all 0.0
+on every contract and the spot unchanged from the previous poll, and the next poll had a
+different contract count (29,376 then 28,872). So Cboe served an empty, rebuilt chain once;
+our parser read it correctly. Lesson: the feed can return an all-zero chain, and the code must
+skip it rather than report "no arbitrage". Not a precision result: no incidents means nothing
+to label. The FOMC day (2026-10-28) was missed, so the volatile-window test is still open.
+
 ## 3. Testing record
-285 test cases (parametrized cases counted; not a quality claim by itself). Mutation checks
+286 test cases (parametrized cases counted; not a quality claim by itself). Mutation checks
 run so far: mids instead of bid/ask, wrong discount direction, `>=` instead of `>`, dropped
 width term in the call slope bound, wrong leg price in the monotone bound, flipped put
 slope sign, size boundary `<` vs `<=`, flipped rate-term sign, flipped expected side,
@@ -334,7 +358,7 @@ explicit expiry unchecked) was caught the same way. Everything is
 caught except the one equivalent mutant noted in C11.
 
 ## 4. Not done yet (so nothing here is claimed)
-Precision on a real volatile window (needs `record` through a live session and hand
+Precision on a real volatile window (the 2026-10-29 session had 0 incidents, see C19; needs `record` through a live session and hand
 labelling); any precision or incident-count figure; live verification of the Alpaca parser;
 rerun of `spotcheck` in market hours; 2027 holidays in the market clock (only 2026 is published on Cboe's page); Cboe terms of use; verification of the fee
 and tick defaults; calendar and butterfly constraints (deliberately deferred until
@@ -410,7 +434,7 @@ cannot both be fair.
 ### 6.4 The plan
 
 **Today (about 15 minutes, on your own PC):**
-1. In the project folder run `pip install -e ".[dev]"` then `pytest`. You want 285 passed.
+1. In the project folder run `pip install -e ".[dev]"` then `python -m pytest`. You want 285 passed.
 2. Make a plain local folder, for example `D:\arbdata` (or any local folder outside OneDrive). Do NOT keep the database inside OneDrive:
    a file that is written every few minutes inside a synced folder can get locked or create
    conflict copies. This is a real problem, not a theory.

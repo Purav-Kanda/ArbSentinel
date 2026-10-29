@@ -4,7 +4,8 @@ Parsing is a pure function of a dict so it can be tested with no network; the on
 function that touches the network is kept separate and tiny.
 
 Facts verified by hand on 2026-10-16 and 2026-10-23, not guaranteed by Cboe:
-  * top-level "timestamp" matched the fetch time in UTC (e.g. 22:00:31 at 18:00 ET)
+  * top-level "timestamp" is UTC and close to the fetch time (e.g. 22:00:31 at 18:00 ET), but on a
+    live run it drifted from our own fetch time by tens of seconds, so it is when Cboe produced the response
   * "last_trade_time" strings are America/New_York wall-clock times
   * quotes are ~15 minutes delayed and there is ONE timestamp for the whole chain,
     so per-quote timestamps do not exist in this feed
@@ -48,7 +49,7 @@ def fetch_payload(symbol: str = "_SPX", timeout: float = 60.0) -> dict:
 def content_fingerprint(payload: dict) -> str:
     """Hash of the market content only (not the fetch timestamp).
 
-    Cboe stamps each response with the time it was served, so two polls after the close
+    Cboe stamps each response with roughly the time it was generated, so two polls after the close
     differ in `timestamp` but hold identical quotes. Comparing this fingerprint is how a
     recorder tells "the market moved" from "I asked again".
     """

@@ -5,7 +5,8 @@ in, so the loop can be tested with fakes and no monkeypatching of globals.
 
 Rules:
   * A poll whose market content equals the last stored snapshot is skipped. Cboe stamps each
-    response with the fetch time, so comparing timestamps would store identical data forever.
+    response with roughly the time it was generated (not exactly our fetch time), so comparing
+    timestamps would store identical data forever after the close.
   * A failed poll is counted and survived: a day-long recording must not die on one timeout.
   * In market-hours mode the loop waits for the open and stops at the close or on a closed day.
 """
